@@ -272,6 +272,11 @@ function ResultCard({
         ms
         {result.quality != null ? `, quality ${result.quality.toFixed(2)}` : ''}
       </Text>
+      {result.debugQuality != null && (
+        <Text selectable style={[s.cardBody, { color: colors.textDim }]}>
+          {result.debugQuality}
+        </Text>
+      )}
     </View>
   );
 }

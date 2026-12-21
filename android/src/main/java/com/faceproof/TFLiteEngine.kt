@@ -140,11 +140,23 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
    * scoring the face region at a fixed 256 px would fail images the
    * whole-frame score passed (see ml_prep/compare_quality.py).
    */
-  fun scoreQuality(bitmap: Bitmap): Float {
+  fun scoreQuality(bitmap: Bitmap): Float = analyzeQuality(bitmap).quality
+
+  /** Temporary debug line: quality components, current PR formula. */
+  fun debugQualityLine(bitmap: Bitmap): String {
+    val c = analyzeQuality(bitmap)
+    return String.format(
+      java.util.Locale.US,
+      "mean=%.1f exp=%.3f sharp=%.3f var=%.1f/%.1f/%.1f q=%.3f",
+      c.mean, c.exposure, c.sharpness, c.varNative, c.var2x, c.var4x, c.quality
+    )
+  }
+
+  private fun analyzeQuality(bitmap: Bitmap): QualityComponents {
     val scaled = scaledForQuality(bitmap)
     val pixels = IntArray(scaled.width * scaled.height)
     scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
-    val result = scoreQualityPixels(pixels, scaled.width, scaled.height)
+    val result = analyzeQualityPixels(pixels, scaled.width, scaled.height)
     if (scaled !== bitmap) scaled.recycle()
     return result
   }
@@ -178,34 +190,55 @@ internal class TFLiteEngine(assets: AssetManager) : Closeable {
      * it is unit-tested on the JVM (see TFLiteEngineTest). The Python port in
      * ml_prep/calibrate_threshold.py (`quality_score`) must stay identical.
      */
-    internal fun scoreQualityPixels(pixels: IntArray, width: Int, height: Int): Float {
-      var brightnessSum = 0.0
-      var laplacianSquaredSum = 0.0
-      var count = 0
-      for (y in 1 until height - 1) {
-        val row = y * width
-        for (x in 1 until width - 1) {
-          val c = luma(pixels[row + x])
-          brightnessSum += c
-          val laplacian = 4 * c - luma(pixels[row - width + x]) - luma(pixels[row + width + x]) -
-            luma(pixels[row + x - 1]) - luma(pixels[row + x + 1])
-          laplacianSquaredSum += laplacian * laplacian
-          count++
-        }
-      }
-      // Too small to have an interior pixel; fail closed.
-      if (count == 0) return 0f
+    internal data class QualityComponents(
+      val mean: Double, val exposure: Float, val sharpness: Float,
+      val varNative: Double, val var2x: Double, val var4x: Double, val quality: Float
+    )
 
-      val meanBrightness = brightnessSum / count
-      val exposure = if (meanBrightness < 40 || meanBrightness > 220) {
-        0.2f
-      } else {
-        (1.0 - abs(meanBrightness - 130.0) / 130.0).toFloat()
+    internal fun scoreQualityPixels(pixels: IntArray, width: Int, height: Int): Float =
+      analyzeQualityPixels(pixels, width, height).quality
+
+    internal fun analyzeQualityPixels(pixels: IntArray, width: Int, height: Int): QualityComponents {
+      val plane = DoubleArray(pixels.size) { luma(pixels[it]) }
+      var brightnessSum = 0.0
+      var count = 0
+      for (y in 1 until height - 1) for (x in 1 until width - 1) {
+        brightnessSum += plane[y * width + x]; count++
       }
-      val laplacianVariance = laplacianSquaredSum / count
-      // Maps variance to 0..1; 500 is where a frame starts to look sharp.
-      val sharpness = (laplacianVariance / (laplacianVariance + 500.0)).toFloat()
-      return (0.5f * sharpness + 0.5f * exposure).coerceIn(0f, 1f)
+      if (count == 0) return QualityComponents(0.0, 0f, 0f, 0.0, 0.0, 0.0, 0f)
+      val meanBrightness = brightnessSum / count
+      val exposure = if (meanBrightness < 40 || meanBrightness > 220) 0.2f
+        else (1.0 - abs(meanBrightness - 130.0) / 130.0).toFloat()
+      val varNative = laplacianVariance(plane, width, height)
+      val sharpness = (varNative / (varNative + 500.0)).toFloat()
+      val quality = (0.5f * sharpness + 0.5f * exposure).coerceIn(0f, 1f)
+      return QualityComponents(
+        meanBrightness, exposure, sharpness, varNative,
+        lapVarAtScale(plane, width, height, 2), lapVarAtScale(plane, width, height, 4), quality
+      )
+    }
+
+    private fun laplacianVariance(plane: DoubleArray, width: Int, height: Int): Double {
+      var sum = 0.0; var count = 0
+      for (y in 1 until height - 1) for (x in 1 until width - 1) {
+        val i = y * width + x
+        val lap = 4 * plane[i] - plane[i - width] - plane[i + width] - plane[i - 1] - plane[i + 1]
+        sum += lap * lap; count++
+      }
+      return if (count == 0) 0.0 else sum / count
+    }
+
+    private fun lapVarAtScale(plane: DoubleArray, width: Int, height: Int, factor: Int): Double {
+      val w = width / factor; val h = height / factor
+      if (w < 3 || h < 3) return 0.0
+      val down = DoubleArray(w * h)
+      for (y in 0 until h) for (x in 0 until w) {
+        var sum = 0.0
+        for (dy in 0 until factor) for (dx in 0 until factor)
+          sum += plane[(y * factor + dy) * width + x * factor + dx]
+        down[y * w + x] = sum / (factor * factor)
+      }
+      return laplacianVariance(down, w, h)
     }
 
     private fun luma(pixel: Int): Double =

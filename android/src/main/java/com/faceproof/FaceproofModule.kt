@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.util.Base64
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -144,8 +145,12 @@ class FaceproofModule(reactContext: ReactApplicationContext) :
       // therefore come before POOR_QUALITY, and frames with no face report
       // no quality score.
       val region = e.embedder.cropFaceRegion(frame, face)
-      val quality = try {
-        e.embedder.scoreQuality(region)
+      val quality: Float
+      try {
+        quality = e.embedder.scoreQuality(region)
+        val debugQuality = e.embedder.debugQualityLine(region)
+        result.putString("debugQuality", debugQuality)
+        Log.i("FaceproofDebug", debugQuality)
       } finally {
         if (region !== frame) region.recycle()
       }

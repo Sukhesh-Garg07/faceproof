@@ -73,6 +73,8 @@ export interface VerifyResult {
   totalMs?: number;
   /** Face-region quality score 0..1 (Android). Not set when no face was found. */
   quality?: number;
+  /** Temporary debug quality components (debug build only). */
+  debugQuality?: string;
 }
 
 export interface EnrollResult {
